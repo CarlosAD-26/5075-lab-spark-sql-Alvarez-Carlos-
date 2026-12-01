@@ -1,0 +1,10 @@
+@"
+__pycache__/
+*.pyc
+.venv/
+metastore_db/
+derby.log
+lab-data/
+"@ | Set-Content -Path ".\.gitignore" -Encoding UTF8
+
+git status
