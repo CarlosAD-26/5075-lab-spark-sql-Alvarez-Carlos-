@@ -78,6 +78,7 @@ services:
     ports:
       - "8080:8080"
       - "7077:7077"
+      - "4040:4040"
     volumes:
       - .:/proyecto
       - spark_ivy:/root/.ivy2

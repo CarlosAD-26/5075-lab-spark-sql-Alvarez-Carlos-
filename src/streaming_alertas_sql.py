@@ -1,6 +1,5 @@
 from pyspark.sql import SparkSession
 
-# 1. Inicialización de la sesión Spark (Driver)
 spark = (
     SparkSession.builder
     .appName("Streaming_Alertas_Kafka_SQL_5074")
@@ -9,7 +8,7 @@ spark = (
 
 spark.sparkContext.setLogLevel("WARN")
 
-# 2. Conexión a la fuente continua de Apache Kafka
+
 df_kafka = (
     spark.readStream
     .format("kafka")
@@ -19,10 +18,8 @@ df_kafka = (
     .load()
 )
 
-# 3. Registro del flujo entrante como vista temporal consultable por SQL
 df_kafka.createOrReplaceTempView("kafka_raw")
 
-# 4. Lógica de negocio 100% en Spark SQL (parseo JSON y filtrado)
 df_alertas = spark.sql("""
     WITH eventos_parseados AS (
         SELECT
@@ -41,7 +38,6 @@ df_alertas = spark.sql("""
     WHERE data.temperatura_c > 8.0
 """)
 
-# 5. Escritura incremental en Parquet con checkpointing para tolerancia a fallos
 consulta = (
     df_alertas.writeStream
     .outputMode("append")
