@@ -1,197 +1,87 @@
-# Procesamiento Declarativo Batch y Structured Streaming con Apache Spark SQL
+## 1. Arquitectura y Estructura del Repositorio
 
-**Autor:** Carlos Álvarez Domínguez
-**Repositorio:** `5075-lab-spark-sql-Alvarez-Carlos`
-
----
-
-## 1. Descripción y Arquitectura del Proyecto
-
-Este repositorio implementa una arquitectura de datos unificada sobre **Apache Spark 3.5.3**, integrando almacenamiento distribuido en **Hadoop HDFS** y mensajería de eventos en tiempo real mediante **Apache Kafka (modo KRaft)**, desplegados sobre contenedores Docker.
-
-El proyecto resuelve dos flujos complementarios del ámbito logístico:
-1. **Fase 1 — Pipeline ETL Batch 100 % Spark SQL (`sql/etl_logistica.sql`):** Ingesta de registros CSV en bruto desde la capa Bronce de HDFS (`/datos/raw/`), depuración de lecturas inválidas, cálculo de métricas agregadas por ruta y zona, inspección del plan físico con `EXPLAIN EXTENDED` y persistencia columnar en formato **Parquet** particionado por `zona` en la capa Plata/Oro (`/datos/curated/resumen_rutas/`).
-2. **Fase 2 — Structured Streaming con Patrón Híbrido (`src/streaming_alertas_sql.py`):** Consumo continuo de eventos JSON desde el *topic* `telemetria-sensores` de Kafka, parseo mediante `from_json` y filtrado térmico ($> 8,0\,^\circ\text{C}$) íntegramente en `spark.sql()`, con escritura incremental en Parquet (`/datos/alertas_termicas/`) y tolerancia a fallos (*exactly-once*) respaldada por *checkpointing* (`/checkpoints/alertas_termicas/`).
-3. **Fase 3 — Auditoría en Spark Web UI:** Inspección de etapas (*Stages*), dependencias anchas (*shuffle* en `GROUP BY` / `ORDER BY`), *DAG Visualization* y métricas de ejecución de tareas en los *Executors*.
-
----
-
-## 2. Estructura del Repositorio
+El proyecto despliega un entorno distribuido contenedorizado mediante Docker Compose compuesto por **Hadoop HDFS** (almacenamiento distribuido en capas Bronce, Plata/Oro y *checkpoints*), **Apache Kafka en modo KRaft** (mensajería en tiempo real sin Zookeeper) y **Apache Spark 3.5.3** (procesamiento declarativo *batch* y *streaming*).
 
 ```text
 5075-lab-spark-sql-Alvarez-Carlos/
-├── .gitignore                        # Exclusión de logs, metadatos Derby, metastore_db y caché
-├── docker-compose.yml                # Clúster HDFS (NameNode/DataNode) + Kafka KRaft + Spark 3.5.3
-├── hadoop.env                        # Variables de configuración del sistema de archivos HDFS
-├── README.md                         # Documentación técnica, guía de despliegue y evidencias
+├── .gitignore
+├── README.md
+├── docker-compose.yml
+├── hadoop.env
 ├── sql/
-│   └── etl_logistica.sql             # Pipeline ETL batch declarativo 100 % Spark SQL (Fase 1)
+│   └── etl_logistica.sql
 ├── src/
-│   └── streaming_alertas_sql.py      # Pipeline Structured Streaming híbrido Kafka + spark.sql() (Fase 2)
+│   └── streaming_alertas_sql.py
 └── docs/
-    ├── informe_evidencias.pdf        # Memoria técnica con capturas comentadas y referencias IEEE
-    └── img/                          # Capturas de verificación del entorno, HDFS, Kafka y Spark UI
-        ├── 1.png
-        ├── 2.png
-        ├── 3.png
-        ├── 4.png
-        ├── 5.png
-        ├── 6.png
-        ├── 8.png
-        ├── 9.png
-        ├── 10.png
-        └── 11.png
+    └── informe_evidencias.pdf
 ```
+
 ---
 
-## 3. Guía de Despliegue y Comandos Ejecutados
+## 2. Guía de Despliegue y Comandos Ejecutados
 
-### Prerrequisitos
-* Docker Desktop (motor Linux / WSL2 activo) con soporte para Docker Compose v2.
-* El archivo `docker-compose.yml` monta la raíz del repositorio (`.:/proyecto`) como `working_dir` en `namenode`, `spark-master` y `spark-worker`, y redirige Derby a `/tmp` (`-Dderby.system.home=/tmp`) para mantener limpio el directorio de trabajo.
+### Fase 0: Arranque de infraestructura y preparación de HDFS
 
-### Fase 0: Arranque del Clúster y Preparación de HDFS
-
-1. **Levantar los 5 servicios del clúster (`namenode`, `datanode`, `kafka`, `spark-master`, `spark-worker`):**
+1. **Levantar los contenedores del clúster:**
    ```powershell
    docker compose up -d
    docker compose ps
    ```
-2. **Crear la estructura de directorios en HDFS (Capas Bronce, Plata/Oro, Streaming y Checkpoints):**
+
+2. **Crear la jerarquía de directorios en HDFS y subir el dataset inicial a la capa Bronce:**
    ```powershell
    docker exec -it namenode hdfs dfs -mkdir -p /datos/raw /datos/curated /datos/alertas_termicas /checkpoints/alertas_termicas
-   ```
-3. **Cargar el dataset inicial en la capa Bronce (`/datos/raw/`) y verificar:**
-   ```powershell
    docker exec -it namenode hdfs dfs -put -f telemetria_envios.csv /datos/raw/
-   docker exec -it namenode hdfs dfs -ls /
-   docker exec -it namenode hdfs dfs -ls /datos/raw/
+   docker exec -it namenode hdfs dfs -ls -R /datos /checkpoints
    ```
-4. **Interfaces Web de monitorización:**
-   * Hadoop NameNode UI: `http://localhost:9870`
-   * Spark Master UI: `http://localhost:8080`
-   * Spark Worker UI: `http://localhost:8081`
 
-### Fase 1: Ejecución del Pipeline ETL Batch (`sql/etl_logistica.sql`)
+### Fase 1: Pipeline ETL Batch 100 % Spark SQL
 
-1. **Ejecutar el guión SQL sobre el clúster Spark:**
+1. **Ejecutar el script `sql/etl_logistica.sql` sobre el clúster Spark:**
    ```powershell
    docker exec -it spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 --conf spark.sql.warehouse.dir=hdfs://namenode:9000/user/hive/warehouse -f sql/etl_logistica.sql
    ```
-2. **Verificar el particionado por `zona` y los bloques Parquet en HDFS:**
+
+2. **Verificar las particiones por zona y los ficheros Parquet generados en HDFS:**
    ```powershell
    docker exec -it namenode hdfs dfs -ls -R /datos/curated/resumen_rutas/
    ```
 
-### Fase 2: Ejecución de Structured Streaming (`src/streaming_alertas_sql.py`)
+### Fase 2: Pipeline Structured Streaming con Patrón Híbrido (Kafka + `spark.sql()`)
 
-1. **Crear el *topic* en Kafka (`telemetria-sensores`) con 3 particiones y comprobar su registro:**
+1. **Crear y verificar el *topic* en Apache Kafka:**
    ```powershell
    docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic telemetria-sensores --partitions 3 --replication-factor 1
    docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
    ```
-2. **Lanzar el consumidor de *streaming* mediante `spark-submit` (Terminal 1):**
+
+2. **Lanzar la aplicación de *streaming* con `spark-submit`:**
    ```powershell
    docker exec -it spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3 src/streaming_alertas_sql.py
    ```
-3. **Inyectar eventos JSON de prueba desde el productor Kafka (Terminal 2):**
+
+3. **Inyectar eventos JSON de prueba mediante el productor de consola:**
    ```powershell
    docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic telemetria-sensores
    ```
-   Eventos enviados:
-   ```json
-   {"id_envio": "ENV-101", "id_ruta": "R-01", "temperatura_c": 4.5, "marca_tiempo": "2026-12-03T18:00:00"}
-   {"id_envio": "ENV-102", "id_ruta": "R-02", "temperatura_c": 9.8, "marca_tiempo": "2026-12-03T18:00:05"}
-   {"id_envio": "ENV-103", "id_ruta": "R-01", "temperatura_c": 11.2, "marca_tiempo": "2026-12-03T18:00:10"}
-   ```
-4. **Verificar ficheros Parquet de alerta, *checkpoints* y consultar resultados con Spark SQL:**
+
+4. **Verificar los ficheros Parquet de salida y el control de *offsets* en HDFS:**
    ```powershell
    docker exec -it namenode hdfs dfs -ls -R /datos/alertas_termicas/ /checkpoints/alertas_termicas/
    docker exec -it spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 -e "SELECT * FROM parquet.\`hdfs://namenode:9000/datos/alertas_termicas/\`;"
    ```
 
-### Fase 3: Auditoría en Spark Web UI (`http://localhost:4040`)
+### Fase 3: Auditoría de Ejecución en Spark Web UI
 
-1. **Iniciar sesión interactiva de `spark-sql` manteniendo abierto el puerto `4040` del *Driver*:**
-   ```powershell
-   docker exec -it spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 --conf spark.sql.warehouse.dir=hdfs://namenode:9000/user/hive/warehouse
-   ```
-2. **Inspeccionar en `http://localhost:4040`:**
-   * Pestaña **Jobs** y **Stages**: *DAG Visualization*, *Event Timeline* y *Summary Metrics*.
+* **HDFS NameNode Web UI:** `http://localhost:9870`
+* **Spark Master Web UI:** `http://localhost:8080`
+* **Spark Worker Web UI:** `http://localhost:8081`
+* **Spark Application Web UI (Jobs, DAG, Stages):** `http://localhost:4040`
 
 ---
 
-## 4. Registro Visual de Evidencias (E1 – E5)
+## 3. Conclusiones Técnicas
 
-### Infraestructura HDFS y Capa Bronce (Fase 0)
-
-| Verificación de raíz HDFS (`/datos` y `/checkpoints`) | Fichero en capa Bronce (`/datos/raw/telemetria_envios.csv`) |
-| :---: | :---: |
-| ![Raíz HDFS](img\1.png) | ![Capa Bronce](img\3.png) |
-
-* **Estado del DataNode en la Web UI de Hadoop (`http://localhost:9870`):**  
-  ![DataNode UI](img\4.png)
-
----
-
-### Evidencia E1 y E2 — Pipeline Batch, Plan de Catalyst y Particionado Parquet (Fase 1)
-
-* **Plan Físico de Catalyst (`EXPLAIN EXTENDED`) y Top 10 de rutas con mayor retraso medio:**  
-  ![Plan Catalyst y Consulta Batch](img\5.png)
-
-* **Particionado físico en HDFS (`/datos/curated/resumen_rutas/zona=...`) con compresión Snappy Parquet:**  
-  ![Particiones Parquet en HDFS](img\6.png)
-  ![Listado recursivo HDFS](img\2.png)
-
----
-
-### Evidencia E3 y E4 — Streaming Híbrido desde Kafka y Control de Offsets (Fase 2)
-
-* **Creación y verificación del *topic* `telemetria-sensores` en Apache Kafka (KRaft):**  
-  ![Creación Topic Kafka](img\8.png)
-  ![Listado Topic Kafka](img\9.png)
-
-* **Ejecución paralela del *Driver* `spark-submit`, inyección de eventos JSON en el productor y lectura de alertas filtradas ($> 8,0\,^\circ\text{C}$):**  
-  ![Ejecución Streaming y Productor](img\10.png)
-
----
-
-### Evidencia E5 — Auditoría de Ejecución en Spark Web UI (Fase 3)
-
-* **Vista general de *Jobs* completados, asignación de *Executors* y *Event Timeline* en `http://localhost:4040`:**  
-  ![Spark Web UI Jobs](img\11.png)
-
----
-
-## 5. Análisis Técnico y Conclusiones
-
-### 5.1. Optimizaciones del Compilador Catalyst (Fase 1)
-A partir de la salida de `EXPLAIN EXTENDED` (captura `5.png`), el plan físico evidencia tres optimizaciones clave aplicadas automáticamente por Catalyst antes de compilar a *bytecode* JVM:
-1. **Poda de columnas (*Column Pruning*):** En el operador `FileScan csv`, el parámetro `ReadSchema` restringe la lectura exclusivamente a las 5 columnas requeridas (`id_envio`, `id_ruta`, `zona`, `temperatura_c`, `retraso_min`), descartando el resto de atributos del CSV desde el origen.
-2. **Empuje de predicados (*Predicate / Filter Pushdown*):** Mediante `PushedFilters: [IsNotNull(retraso_min), IsNotNull(temperatura_c), GreaterThanOrEqual(retraso_min,0)]`, el filtrado se ejecuta durante la propia lectura de bloques en HDFS, evitando cargar en memoria registros corruptos o nulos antes de agrupar.
-3. **Agregación parcial en dos fases (`HashAggregate` + `Exchange`):** Spark realiza una pre-agregación local (`partial_count`, `partial_avg`) dentro de cada *Executor* antes de ejecutar el `Exchange hashpartitioning(id_ruta, zona, 200)`, reduciendo drásticamente el volumen de datos transferidos por red durante el *shuffle*.
-
-### 5.2. Almacenamiento Columnar y Particionado (Fase 1)
-La materialización de `resumen_rutas` en formato **Parquet** con compresión Snappy y particionado por `zona` (`zona=Centro`, `zona=Este`, `zona=Norte`, `zona=Oeste`, `zona=Sur`) habilita el *Partition Pruning* en consultas analíticas posteriores: cualquier filtro `WHERE zona = 'Norte'` leerá únicamente el subdirectorio correspondiente sin escanear el resto del *Data Lake*.
-
-### 5.3. Patrón Híbrido y Resiliencia en Structured Streaming (Fase 2)
-Dado que la consola `spark-sql` está orientada a cargas *batch*, el patrón híbrido en `src/streaming_alertas_sql.py` delega en PySpark únicamente la conectividad con Kafka (`spark.readStream`) y el volcado incremental (`writeStream`), manteniendo el 100 % del parseo JSON (`from_json`) y las reglas de alerta térmica (`temperatura_c > 8.0`) en SQL declarativo. La persistencia de metadatos en `hdfs://namenode:9000/checkpoints/alertas_termicas/` registra el rango exacto de *offsets* procesados por partición, garantizando recuperación sin duplicados ni pérdida de eventos (*exactly-once*) ante reinicios del contenedor.
-
-### 5.4. Auditoría de Rendimiento en Spark Web UI (Fase 3)
-En la Spark Web UI (`11.png`), el *Event Timeline* muestra la inicialización del *Driver* y el registro dinámico del *Executor 0* sobre el *Worker*. Las operaciones con dependencias anchas (`GROUP BY id_ruta, zona` y `ORDER BY retraso_medio_min DESC`) actúan como fronteras de etapa (*Stages*) al requerir redistribución de datos entre particiones (*shuffle*). En ejecuciones sucesivas sobre el mismo conjunto de datos, Spark reutiliza los bloques intermedios cacheados en el *shuffle* (etapas marcadas como *skipped*), reduciendo el tiempo de ejecución de `0.5 s` a `0.1 s`.
-
----
-
-## 6. Referencias
-
-[1] España, «Real Decreto 279/2021, de 20 de abril, por el que se establece el Curso de Especialización en Inteligencia Artificial y Big Data y se fijan los aspectos básicos del currículo», *Boletín Oficial del Estado*, núm. 113, págs. 55846–55873, 10 de mayo de 2021. [En línea]. Disponible en: https://www.boe.es/eli/es/rd/2021/04/20/279
-
-[2] M. Zaharia, M. Chowdhury, T. Das, A. Dave, J. Ma, M. McCauley, M. J. Franklin, S. Shenker, e I. Stoica, «Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing», en *Proceedings of the 9th USENIX Symposium on Networked Systems Design and Implementation (NSDI '12)*, San Jose, CA, EE. UU., 2012, págs. 15–28.
-
-[3] M. Armbrust *et al.*, «Spark SQL: Relational Data Processing in Spark», en *Proceedings of the 2015 ACM SIGMOD International Conference on Management of Data (SIGMOD '15)*, Melbourne, Australia, 2015, págs. 1383–1394, doi: 10.1145/2723372.2742797.
-
-[4] M. Armbrust *et al.*, «Structured Streaming: A Declarative API for Real-Time Applications in Apache Spark», en *Proceedings of the 2018 International Conference on Management of Data (SIGMOD '18)*, Houston, TX, EE. UU., 2018, págs. 601–613, doi: 10.1145/3183713.3190664.
-
-[5] Apache Software Foundation, «Spark SQL, DataFrames and Datasets Guide», *Apache Spark 3.5.3 Documentation*. [En línea]. Disponible en: https://spark.apache.org/docs/3.5.3/sql-programming-guide.html
-
-[6] Apache Software Foundation, «Structured Streaming Programming Guide», *Apache Spark 3.5.3 Documentation*. [En línea]. Disponible en: https://spark.apache.org/docs/3.5.3/streaming/index.html
+* **Unificación declarativa entre Batch y Streaming:** El optimizador Catalyst compila tanto las consultas ejecutadas en `spark-sql` como las expresiones `spark.sql()` dentro de Structured Streaming hacia el mismo plan físico optimizado, manteniendo la lógica de negocio en SQL estándar.
+* **Optimización del almacenamiento en HDFS:** Materializar la capa curada en formato columnar Parquet particionado por `zona` habilita *partition pruning* y lectura selectiva de columnas, reduciendo drásticamente el volumen de entrada/salida frente a CSV.
+* **Tolerancia a fallos y garantías *exactly-once*:** El uso de `checkpointLocation` en HDFS almacena los *offsets* procesados de Kafka y los metadatos de *commit*, permitiendo reanudar el flujo tras cualquier caída sin pérdida ni duplicación de alertas térmicas.
